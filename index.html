@@ -7,7 +7,7 @@
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
-<body class="bg-indigo-50 min-h-screen">
+<body class="bg-gradient-to-br from-blue-50 to-indigo-100 min-h-screen">
 <div id="app"></div>
 <script>
 const SUPABASE_URL = 'https://xgpmndncrovenkfbjumx.supabase.co'
@@ -18,19 +18,41 @@ const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const fmt = (t) => t ? new Date(t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '-'
-const inp = 'w-full px-3 py-2 border rounded-lg'
-const FIELDS = [['name','Full name *'],['company','Company'],['host','Who are they visiting? *'],
-  ['purpose','Purpose of visit'],['email','Email'],['phone','Phone']]
+const initials = (n) => esc(String(n || '?').split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase())
+
+const ICONS = {
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  userPlus: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  check: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'
+}
+const icon = (n, cls = 'w-6 h-6') =>
+  `<svg class="${cls}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`
+
+const inp = 'w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none'
+const FIELDS = [
+  ['name', 'Full Name *', 'Enter visitor\'s full name'],
+  ['company', 'Company', 'Company name'],
+  ['host', 'Host/Contact Person *', 'Who are they visiting?'],
+  ['purpose', 'Purpose of Visit', 'Meeting, Interview, Delivery, etc.'],
+  ['email', 'Email', 'visitor@email.com'],
+  ['phone', 'Phone', '(555) 123-4567']
+]
 let S = { session: null, tab: 'dashboard', visitors: [], search: '' }
 
 function loginView() {
   return `<div class="min-h-screen flex items-center justify-center p-4">
-    <div class="bg-white p-6 rounded-xl shadow w-full max-w-sm space-y-3">
-      <h1 class="text-xl font-bold">Visitor Management</h1>
+    <div class="bg-white p-8 rounded-xl shadow-md w-full max-w-sm space-y-4">
+      <div class="flex items-center space-x-3">
+        <div class="bg-indigo-600 p-2 rounded-lg text-white">${icon('users')}</div>
+        <h1 class="text-xl font-bold text-gray-900">Visitor Management</h1>
+      </div>
       <input id="email" type="email" placeholder="Email" class="${inp}">
       <input id="password" type="password" placeholder="Password" class="${inp}">
       <p id="err" class="text-red-600 text-sm"></p>
-      <button onclick="login()" class="w-full py-2 bg-indigo-600 text-white rounded-lg">Sign in</button>
+      <button onclick="login()" class="w-full py-3 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-md">Sign in</button>
     </div></div>`
 }
 
@@ -70,13 +92,29 @@ function rows() {
   const q = S.search.toLowerCase()
   return S.visitors
     .filter(v => [v.name, v.company, v.host].some(f => (f || '').toLowerCase().includes(q)))
-    .map(v => `<tr class="border-t">
-      <td class="p-2 font-medium">${esc(v.name)}</td><td class="p-2">${esc(v.company)}</td>
-      <td class="p-2">${esc(v.host)}</td><td class="p-2">${fmt(v.check_in)}</td>
-      <td class="p-2">${fmt(v.check_out)}</td>
-      <td class="p-2">${v.check_out ? '' :
-        `<button onclick="checkOut(${v.id})" class="text-red-600">Check out</button>`}</td></tr>`)
-    .join('')
+    .map(v => `<tr class="hover:bg-gray-50 border-t border-gray-200">
+      <td class="px-6 py-4 whitespace-nowrap font-medium text-gray-900">${esc(v.name)}</td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.company)}</td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.host)}</td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.purpose)}</td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${fmt(v.check_in)}</td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${fmt(v.check_out)}</td>
+      <td class="px-6 py-4 whitespace-nowrap">
+        <span class="px-3 py-1 inline-flex text-xs font-semibold rounded-full ${v.check_out
+          ? 'bg-gray-100 text-gray-800' : 'bg-green-100 text-green-800'}">
+          ${v.check_out ? 'Checked Out' : 'On-Site'}</span></td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm">${v.check_out ? '' :
+        `<button onclick="checkOut(${v.id})" class="text-red-600 hover:text-red-900 font-medium">Check Out</button>`}</td>
+    </tr>`).join('')
+}
+
+function statCard(label, value, color, ic) {
+  return `<div class="bg-white rounded-lg shadow-md p-6 border-l-4 border-${color}-500">
+    <div class="flex items-center justify-between">
+      <div><p class="text-sm font-medium text-gray-600">${label}</p>
+      <p class="text-3xl font-bold text-gray-900 mt-2">${value}</p></div>
+      <div class="bg-${color}-100 p-3 rounded-full text-${color}-600">${icon(ic, 'w-8 h-8')}</div>
+    </div></div>`
 }
 
 function dashboardView() {
@@ -86,57 +124,91 @@ function dashboardView() {
   const done = S.visitors.filter(v => v.check_out)
   const avg = done.length
     ? (done.reduce((s, v) => s + (new Date(v.check_out) - new Date(v.check_in)), 0)
-        / done.length / 3600000).toFixed(1)
-    : '0'
-  const card = (l, n) => `<div class="bg-white rounded-lg shadow p-4">
-    <p class="text-xs text-gray-500">${l}</p><p class="text-2xl font-bold">${n}</p></div>`
-  return `<div class="grid grid-cols-3 gap-3 mb-4">
-      ${card('On-site', onSite.length)}${card("Today's visitors", today.length)}${card('Avg visit (h)', avg)}
+        / done.length / 3600000).toFixed(1) + 'h'
+    : '0h'
+  return `<div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+      ${statCard('Currently On-Site', onSite.length, 'green', 'check')}
+      ${statCard("Today's Visitors", today.length, 'blue', 'users')}
+      ${statCard('Avg. Visit Duration', avg, 'purple', 'clock')}
     </div>
-    <div class="bg-white rounded-lg shadow p-4 space-y-3">
-      <h2 class="font-bold">Currently on-site</h2>
+    <div class="bg-white rounded-lg shadow-md p-6">
+      <h2 class="text-xl font-bold text-gray-900 mb-4">Active Visitors</h2>
+      <div class="space-y-4">
       ${onSite.length ? '' : '<p class="text-gray-500 text-sm">No visitors on-site.</p>'}
-      ${onSite.map(v => `<div class="flex justify-between items-center bg-gray-50 p-3 rounded-lg">
-        <div><p class="font-semibold">${esc(v.name)}</p>
-        <p class="text-sm text-gray-600">${esc(v.company)} · visiting ${esc(v.host)} · since ${fmt(v.check_in)}</p></div>
-        <button onclick="checkOut(${v.id})" class="px-3 py-1 bg-red-600 text-white rounded-lg text-sm">Check out</button>
+      ${onSite.map(v => `<div class="flex flex-wrap gap-3 items-center justify-between p-4 bg-gray-50 rounded-lg">
+        <div class="flex items-center space-x-4">
+          <div class="w-12 h-12 bg-indigo-200 rounded-full flex items-center justify-center">
+            <span class="text-indigo-700 font-semibold text-lg">${initials(v.name)}</span></div>
+          <div><p class="font-semibold text-gray-900">${esc(v.name)}</p>
+          <p class="text-sm text-gray-600">${esc(v.company)}</p></div>
+        </div>
+        <div class="text-sm text-gray-600">
+          <p>Visiting: ${esc(v.host)}</p><p class="text-gray-500">Since ${fmt(v.check_in)}</p></div>
+        <button onclick="checkOut(${v.id})" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Check Out</button>
       </div>`).join('')}
-    </div>`
+      </div></div>`
 }
 
 function checkinView() {
-  return `<div class="bg-white rounded-lg shadow p-6 max-w-xl mx-auto space-y-3">
-    <h2 class="font-bold">Visitor check-in</h2>
-    ${FIELDS.map(([k, l]) => `<input id="f_${k}" placeholder="${l}" class="${inp}">`).join('')}
-    <button onclick="checkIn()" class="w-full py-2 bg-indigo-600 text-white rounded-lg">Check in visitor</button>
-  </div>`
+  return `<div class="bg-white rounded-lg shadow-md p-8 max-w-2xl mx-auto">
+    <div class="flex items-center space-x-3 mb-6 text-indigo-600">
+      ${icon('userPlus', 'w-8 h-8')}
+      <h2 class="text-2xl font-bold text-gray-900">Visitor Check-In</h2></div>
+    <div class="space-y-4">
+      ${FIELDS.map(([k, l, p]) => `<div>
+        <label class="block text-sm font-medium text-gray-700 mb-2">${l}</label>
+        <input id="f_${k}" placeholder="${p}" class="${inp}"></div>`).join('')}
+      <button onclick="checkIn()" class="w-full mt-4 px-6 py-3 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-md">Check In Visitor</button>
+    </div></div>`
 }
 
 function visitorsView() {
-  return `<div class="bg-white rounded-lg shadow p-4">
-    <input placeholder="Search name, company, host..." value="${esc(S.search)}"
-      oninput="S.search=this.value; $('tbody').innerHTML=rows()" class="${inp} mb-3">
-    <div class="overflow-x-auto"><table class="w-full text-sm">
-      <thead class="text-left text-gray-500"><tr>
-        ${['Visitor','Company','Host','In','Out',''].map(h => `<th class="p-2">${h}</th>`).join('')}
+  return `<div class="bg-white rounded-lg shadow-md">
+    <div class="p-6 border-b border-gray-200 flex flex-wrap gap-3 items-center justify-between">
+      <h2 class="text-xl font-bold text-gray-900">All Visitors</h2>
+      <div class="relative">
+        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">${icon('search', 'w-5 h-5')}</span>
+        <input placeholder="Search visitors..." value="${esc(S.search)}"
+          oninput="S.search=this.value; $('tbody').innerHTML=rows()"
+          class="pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+      </div></div>
+    <div class="overflow-x-auto"><table class="w-full">
+      <thead class="bg-gray-50"><tr>
+        ${['Visitor','Company','Host','Purpose','Check-In','Check-Out','Status','Action'].map(h =>
+          `<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">${h}</th>`).join('')}
       </tr></thead><tbody id="tbody">${rows()}</tbody></table></div></div>`
 }
 
 function render() {
   if (!S.session) { $('app').innerHTML = loginView(); return }
   const tab = (id, label) => `<button onclick="setTab('${id}')"
-    class="py-3 px-3 border-b-2 text-sm font-medium ${S.tab === id
-      ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-gray-500'}">${label}</button>`
+    class="py-4 px-3 border-b-2 font-medium text-sm transition ${S.tab === id
+      ? 'border-indigo-600 text-indigo-600'
+      : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}">${label}</button>`
   const views = { dashboard: dashboardView, checkin: checkinView, visitors: visitorsView }
   $('app').innerHTML = `
-    <header class="bg-white shadow px-4 py-3 flex justify-between items-center">
-      <span class="font-bold">Visitor Management</span>
-      <button onclick="db.auth.signOut()" class="text-sm text-gray-600">Sign out</button>
+    <header class="bg-white shadow-md">
+      <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
+        <div class="flex items-center space-x-3">
+          <div class="bg-indigo-600 p-2 rounded-lg text-white">${icon('users')}</div>
+          <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Visitor Management</h1>
+        </div>
+        <div class="flex items-center space-x-4">
+          <span class="relative text-gray-600">${icon('bell')}
+            <span class="absolute top-0 right-0 w-2 h-2 bg-red-500 rounded-full"></span></span>
+          <div class="text-sm text-gray-600 text-right">
+            <div class="font-semibold max-w-[8rem] truncate">${esc(S.session.user.email)}</div>
+            <button onclick="db.auth.signOut()" class="text-xs text-indigo-600">Sign out</button>
+          </div>
+        </div>
+      </div>
     </header>
-    <nav class="bg-white border-b px-4 flex gap-4">
-      ${tab('dashboard','Dashboard')}${tab('checkin','Check-In')}${tab('visitors','All Visitors')}
+    <nav class="bg-white border-b border-gray-200 shadow-sm">
+      <div class="max-w-7xl mx-auto px-4 flex space-x-6">
+        ${tab('dashboard','Dashboard')}${tab('checkin','Check-In')}${tab('visitors','All Visitors')}
+      </div>
     </nav>
-    <main class="max-w-5xl mx-auto p-4">${views[S.tab]()}</main>`
+    <main class="max-w-7xl mx-auto px-4 py-8">${views[S.tab]()}</main>`
 }
 
 db.auth.onAuthStateChange((_event, session) => {
