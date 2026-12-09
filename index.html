@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visitor Management</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-indigo-50 min-h-screen">
+<div id="app"></div>
+<script>
+const SUPABASE_URL = 'https://xgpmndncrovenkfbjumx.supabase.co'
+const SUPABASE_KEY = 'sb_publishable_K8HdV0tVNE0fAqkCa9DR3g_6389QhAg'
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
+
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const fmt = (t) => t ? new Date(t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '-'
+const inp = 'w-full px-3 py-2 border rounded-lg'
+const FIELDS = [['name','Full name *'],['company','Company'],['host','Who are they visiting? *'],
+  ['purpose','Purpose of visit'],['email','Email'],['phone','Phone']]
+let S = { session: null, tab: 'dashboard', visitors: [], search: '' }
+
+function loginView() {
+  return `<div class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white p-6 rounded-xl shadow w-full max-w-sm space-y-3">
+      <h1 class="text-xl font-bold">Visitor Management</h1>
+      <input id="email" type="email" placeholder="Email" class="${inp}">
+      <input id="password" type="password" placeholder="Password" class="${inp}">
+      <p id="err" class="text-red-600 text-sm"></p>
+      <button onclick="login()" class="w-full py-2 bg-indigo-600 text-white rounded-lg">Sign in</button>
+    </div></div>`
+}
+
+async function login() {
+  const { error } = await db.auth.signInWithPassword(
+    { email: $('email').value, password: $('password').value })
+  if (error) $('err').textContent = error.message
+}
+
+async function load() {
+  const { data, error } = await db.from('visitors').select('*').order('check_in', { ascending: false })
+  if (error) alert(error.message)
+  else S.visitors = data
+  render()
+}
+
+async function checkIn() {
+  const row = {}
+  FIELDS.forEach(([k]) => row[k] = $('f_' + k).value.trim())
+  if (!row.name || !row.host) return alert('Name and host are required')
+  const { error } = await db.from('visitors').insert(row)
+  if (error) return alert(error.message)
+  S.tab = 'visitors'
+  load()
+}
+
+async function checkOut(id) {
+  const { error } = await db.from('visitors')
+    .update({ check_out: new Date().toISOString() }).eq('id', id)
+  if (error) alert(error.message)
+  else load()
+}
+
+function setTab(t) { S.tab = t; render() }
+
+function rows() {
+  const q = S.search.toLowerCase()
+  return S.visitors
+    .filter(v => [v.name, v.company, v.host].some(f => (f || '').toLowerCase().includes(q)))
+    .map(v => `<tr class="border-t">
+      <td class="p-2 font-medium">${esc(v.name)}</td><td class="p-2">${esc(v.company)}</td>
+      <td class="p-2">${esc(v.host)}</td><td class="p-2">${fmt(v.check_in)}</td>
+      <td class="p-2">${fmt(v.check_out)}</td>
+      <td class="p-2">${v.check_out ? '' :
+        `<button onclick="checkOut(${v.id})" class="text-red-600">Check out</button>`}</td></tr>`)
+    .join('')
+}
+
+function dashboardView() {
+  const onSite = S.visitors.filter(v => !v.check_out)
+  const d = new Date().toDateString()
+  const today = S.visitors.filter(v => new Date(v.check_in).toDateString() === d)
+  const done = S.visitors.filter(v => v.check_out)
+  const avg = done.length
+    ? (done.reduce((s, v) => s + (new Date(v.check_out) - new Date(v.check_in)), 0)
+        / done.length / 3600000).toFixed(1)
+    : '0'
+  const card = (l, n) => `<div class="bg-white rounded-lg shadow p-4">
+    <p class="text-xs text-gray-500">${l}</p><p class="text-2xl font-bold">${n}</p></div>`
+  return `<div class="grid grid-cols-3 gap-3 mb-4">
+      ${card('On-site', onSite.length)}${card("Today's visitors", today.length)}${card('Avg visit (h)', avg)}
+    </div>
+    <div class="bg-white rounded-lg shadow p-4 space-y-3">
+      <h2 class="font-bold">Currently on-site</h2>
+      ${onSite.length ? '' : '<p class="text-gray-500 text-sm">No visitors on-site.</p>'}
+      ${onSite.map(v => `<div class="flex justify-between items-center bg-gray-50 p-3 rounded-lg">
+        <div><p class="font-semibold">${esc(v.name)}</p>
+        <p class="text-sm text-gray-600">${esc(v.company)} · visiting ${esc(v.host)} · since ${fmt(v.check_in)}</p></div>
+        <button onclick="checkOut(${v.id})" class="px-3 py-1 bg-red-600 text-white rounded-lg text-sm">Check out</button>
+      </div>`).join('')}
+    </div>`
+}
+
+function checkinView() {
+  return `<div class="bg-white rounded-lg shadow p-6 max-w-xl mx-auto space-y-3">
+    <h2 class="font-bold">Visitor check-in</h2>
+    ${FIELDS.map(([k, l]) => `<input id="f_${k}" placeholder="${l}" class="${inp}">`).join('')}
+    <button onclick="checkIn()" class="w-full py-2 bg-indigo-600 text-white rounded-lg">Check in visitor</button>
+  </div>`
+}
+
+function visitorsView() {
+  return `<div class="bg-white rounded-lg shadow p-4">
+    <input placeholder="Search name, company, host..." value="${esc(S.search)}"
+      oninput="S.search=this.value; $('tbody').innerHTML=rows()" class="${inp} mb-3">
+    <div class="overflow-x-auto"><table class="w-full text-sm">
+      <thead class="text-left text-gray-500"><tr>
+        ${['Visitor','Company','Host','In','Out',''].map(h => `<th class="p-2">${h}</th>`).join('')}
+      </tr></thead><tbody id="tbody">${rows()}</tbody></table></div></div>`
+}
+
+function render() {
+  if (!S.session) { $('app').innerHTML = loginView(); return }
+  const tab = (id, label) => `<button onclick="setTab('${id}')"
+    class="py-3 px-3 border-b-2 text-sm font-medium ${S.tab === id
+      ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-gray-500'}">${label}</button>`
+  const views = { dashboard: dashboardView, checkin: checkinView, visitors: visitorsView }
+  $('app').innerHTML = `
+    <header class="bg-white shadow px-4 py-3 flex justify-between items-center">
+      <span class="font-bold">Visitor Management</span>
+      <button onclick="db.auth.signOut()" class="text-sm text-gray-600">Sign out</button>
+    </header>
+    <nav class="bg-white border-b px-4 flex gap-4">
+      ${tab('dashboard','Dashboard')}${tab('checkin','Check-In')}${tab('visitors','All Visitors')}
+    </nav>
+    <main class="max-w-5xl mx-auto p-4">${views[S.tab]()}</main>`
+}
+
+db.auth.onAuthStateChange((_event, session) => {
+  S.session = session
+  setTimeout(() => session ? load() : render(), 0)
+})
+</script>
+</body>
+</html>
