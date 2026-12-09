@@ -6,9 +6,14 @@
 <title>Visitor Management</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+#badge{display:none}
+@media print{#app{display:none!important}#badge{display:block!important}body{background:#fff!important}}
+</style>
 </head>
 <body class="bg-gradient-to-br from-blue-50 to-indigo-100 min-h-screen">
 <div id="app"></div>
+<div id="badge"></div>
 <script>
 const SUPABASE_URL = 'https://xgpmndncrovenkfbjumx.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_K8HdV0tVNE0fAqkCa9DR3g_6389QhAg'
@@ -19,6 +24,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const fmt = (t) => t ? new Date(t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '-'
 const initials = (n) => esc(String(n || '?').split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase())
+const iso = (d) => d.toISOString().slice(0, 10)
 
 const ICONS = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -26,22 +32,34 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   check: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>'
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/>'
 }
 const icon = (n, cls = 'w-6 h-6') =>
   `<svg class="${cls}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`
 
 const inp = 'w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none'
+const btn = 'px-6 py-3 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-md'
 const FIELDS = [
   ['name', 'Full Name *', 'Enter visitor\'s full name'],
   ['company', 'Company', 'Company name'],
   ['host', 'Host/Contact Person *', 'Who are they visiting?'],
   ['purpose', 'Purpose of Visit', 'Meeting, Interview, Delivery, etc.'],
   ['email', 'Email', 'visitor@email.com'],
-  ['phone', 'Phone', '(555) 123-4567']
+  ['phone', 'Phone', '(555) 123-4567'],
+  ['vehicle_plate', 'Vehicle Plate (optional)', 'e.g. ABC 1234'],
+  ['parcel', 'Parcel / Items Brought (optional)', 'e.g. 2 boxes, laptop bag']
 ]
-let S = { session: null, tab: 'dashboard', visitors: [], search: '' }
+const ADMIN_TABS = ['reports', 'blacklist', 'workers']
 
+let S = {
+  session: null, profile: null, tab: 'dashboard', visitors: [], blacklist: [],
+  workers: [], search: '', last: null,
+  repFrom: iso(new Date(Date.now() - 30 * 864e5)), repTo: iso(new Date())
+}
+const isAdmin = () => !!S.profile && S.profile.role === 'admin'
+
+/* ---------- auth ---------- */
 function loginView() {
   return `<div class="min-h-screen flex items-center justify-center p-4">
     <div class="bg-white p-8 rounded-xl shadow-md w-full max-w-sm space-y-4">
@@ -52,7 +70,7 @@ function loginView() {
       <input id="email" type="email" placeholder="Email" class="${inp}">
       <input id="password" type="password" placeholder="Password" class="${inp}">
       <p id="err" class="text-red-600 text-sm"></p>
-      <button onclick="login()" class="w-full py-3 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-md">Sign in</button>
+      <button onclick="login()" class="w-full ${btn}">Sign in</button>
     </div></div>`
 }
 
@@ -62,20 +80,40 @@ async function login() {
   if (error) $('err').textContent = error.message
 }
 
+/* ---------- data ---------- */
 async function load() {
-  const { data, error } = await db.from('visitors').select('*').order('check_in', { ascending: false })
-  if (error) alert(error.message)
-  else S.visitors = data
+  const uid = S.session.user.id
+  const [v, b, p] = await Promise.all([
+    db.from('visitors').select('*').order('check_in', { ascending: false }),
+    db.from('blacklist').select('*').order('created_at', { ascending: false }),
+    db.from('profiles').select('*').order('email')
+  ])
+  if (v.error) return alert(v.error.message)
+  S.visitors = v.data
+  S.blacklist = b.data || []
+  S.workers = p.data || []
+  S.profile = S.workers.find(x => x.id === uid) || { role: 'staff' }
   render()
+}
+
+function findBlock(row) {
+  const n = String(row.name || '').trim().toLowerCase()
+  const ph = String(row.phone || '').replace(/\s/g, '')
+  return S.blacklist.find(b =>
+    b.name.trim().toLowerCase() === n ||
+    (ph && b.phone && b.phone.replace(/\s/g, '') === ph))
 }
 
 async function checkIn() {
   const row = {}
   FIELDS.forEach(([k]) => row[k] = $('f_' + k).value.trim())
   if (!row.name || !row.host) return alert('Name and host are required')
-  const { error } = await db.from('visitors').insert(row)
+  const hit = findBlock(row)
+  if (hit && !confirm(`⚠ BLACKLISTED: ${hit.name}\nReason: ${hit.reason || 'none given'}\n\nCheck in anyway?`)) return
+  const { data, error } = await db.from('visitors').insert(row).select().single()
   if (error) return alert(error.message)
-  S.tab = 'visitors'
+  S.last = data
+  S.tab = 'done'
   load()
 }
 
@@ -86,26 +124,100 @@ async function checkOut(id) {
   else load()
 }
 
-function setTab(t) { S.tab = t; render() }
+async function delVisitor(id) {
+  if (!confirm('Delete this record permanently?')) return
+  const { error } = await db.from('visitors').delete().eq('id', id)
+  if (error) alert(error.message)
+  else load()
+}
 
+async function addBlock() {
+  const name = $('b_name').value.trim()
+  if (!name) return alert('Name is required')
+  const { error } = await db.from('blacklist').insert({
+    name, phone: $('b_phone').value.trim() || null, reason: $('b_reason').value.trim() || null })
+  if (error) return alert(error.message)
+  load()
+}
+
+async function removeBlock(id) {
+  if (!confirm('Remove from blacklist?')) return
+  const { error } = await db.from('blacklist').delete().eq('id', id)
+  if (error) alert(error.message)
+  else load()
+}
+
+async function setRole(id, role) {
+  const { error } = await db.from('profiles').update({ role }).eq('id', id)
+  if (error) alert(error.message)
+  else load()
+}
+
+function setTab(t) { S.tab = t; render() }
+const findVisitor = (id) => S.visitors.find(x => x.id === id) || S.last
+
+/* ---------- badge, notify, csv ---------- */
+function printBadge(id) {
+  const v = findVisitor(id)
+  $('badge').innerHTML = `<div style="width:90mm;border:2px solid #000;padding:8mm;font-family:sans-serif;text-align:center">
+    <div style="font-size:14pt;letter-spacing:4px">VISITOR</div>
+    <div style="font-size:24pt;font-weight:bold;margin:6mm 0">${esc(v.name)}</div>
+    <div>${esc(v.company)}</div>
+    <div style="margin-top:4mm">Visiting: <b>${esc(v.host)}</b></div>
+    <div style="margin-top:4mm;font-size:10pt">${new Date(v.check_in).toLocaleString()}</div>
+    <div style="margin-top:2mm;font-size:10pt">Badge #${v.id}</div></div>`
+  window.print()
+}
+
+function notifyHost(id) {
+  const v = findVisitor(id)
+  const text = `Hello ${v.host}, your visitor ${v.name}${v.company ? ' from ' + v.company : ''} has arrived${v.purpose ? ' for: ' + v.purpose : ''}.`
+  if (navigator.share) navigator.share({ text }).catch(() => {})
+  else window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank')
+}
+
+function reportList() {
+  const from = S.repFrom ? new Date(S.repFrom + 'T00:00:00') : new Date(0)
+  const to = S.repTo ? new Date(S.repTo + 'T23:59:59') : new Date(8.64e15)
+  return S.visitors.filter(v => { const d = new Date(v.check_in); return d >= from && d <= to })
+}
+
+function exportCsv() {
+  const cols = ['name','company','host','purpose','email','phone','vehicle_plate','parcel','check_in','check_out']
+  const q = (x) => {
+    let s = String(x ?? '')
+    if (/^[=+\-@]/.test(s)) s = "'" + s
+    return '"' + s.replace(/"/g, '""') + '"'
+  }
+  const lines = [cols.join(',')].concat(reportList().map(v => cols.map(c => q(v[c])).join(',')))
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }))
+  a.download = `visitors_${iso(new Date())}.csv`
+  a.click()
+}
+
+/* ---------- views ---------- */
 function rows() {
   const q = S.search.toLowerCase()
   return S.visitors
-    .filter(v => [v.name, v.company, v.host].some(f => (f || '').toLowerCase().includes(q)))
+    .filter(v => [v.name, v.company, v.host, v.vehicle_plate].some(f => (f || '').toLowerCase().includes(q)))
     .map(v => `<tr class="hover:bg-gray-50 border-t border-gray-200">
       <td class="px-6 py-4 whitespace-nowrap font-medium text-gray-900">${esc(v.name)}</td>
       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.company)}</td>
       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.host)}</td>
       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.purpose)}</td>
+      <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${esc(v.vehicle_plate)}${v.vehicle_plate && v.parcel ? ' · ' : ''}${esc(v.parcel)}</td>
       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${fmt(v.check_in)}</td>
       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">${fmt(v.check_out)}</td>
       <td class="px-6 py-4 whitespace-nowrap">
         <span class="px-3 py-1 inline-flex text-xs font-semibold rounded-full ${v.check_out
           ? 'bg-gray-100 text-gray-800' : 'bg-green-100 text-green-800'}">
           ${v.check_out ? 'Checked Out' : 'On-Site'}</span></td>
-      <td class="px-6 py-4 whitespace-nowrap text-sm">${v.check_out ? '' :
-        `<button onclick="checkOut(${v.id})" class="text-red-600 hover:text-red-900 font-medium">Check Out</button>`}</td>
-    </tr>`).join('')
+      <td class="px-6 py-4 whitespace-nowrap text-sm space-x-3">
+        ${v.check_out ? '' : `<button onclick="checkOut(${v.id})" class="text-red-600 font-medium">Check Out</button>`}
+        <button onclick="printBadge(${v.id})" class="text-indigo-600 font-medium">Badge</button>
+        ${isAdmin() ? `<button onclick="delVisitor(${v.id})" class="text-gray-500">Delete</button>` : ''}
+      </td></tr>`).join('')
 }
 
 function statCard(label, value, color, ic) {
@@ -117,19 +229,21 @@ function statCard(label, value, color, ic) {
     </div></div>`
 }
 
+const avgHours = (list) => {
+  const done = list.filter(v => v.check_out)
+  return done.length
+    ? (done.reduce((s, v) => s + (new Date(v.check_out) - new Date(v.check_in)), 0) / done.length / 3600000).toFixed(1) + 'h'
+    : '0h'
+}
+
 function dashboardView() {
   const onSite = S.visitors.filter(v => !v.check_out)
   const d = new Date().toDateString()
   const today = S.visitors.filter(v => new Date(v.check_in).toDateString() === d)
-  const done = S.visitors.filter(v => v.check_out)
-  const avg = done.length
-    ? (done.reduce((s, v) => s + (new Date(v.check_out) - new Date(v.check_in)), 0)
-        / done.length / 3600000).toFixed(1) + 'h'
-    : '0h'
   return `<div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
       ${statCard('Currently On-Site', onSite.length, 'green', 'check')}
       ${statCard("Today's Visitors", today.length, 'blue', 'users')}
-      ${statCard('Avg. Visit Duration', avg, 'purple', 'clock')}
+      ${statCard('Avg. Visit Duration', avgHours(S.visitors), 'purple', 'clock')}
     </div>
     <div class="bg-white rounded-lg shadow-md p-6">
       <h2 class="text-xl font-bold text-gray-900 mb-4">Active Visitors</h2>
@@ -139,12 +253,17 @@ function dashboardView() {
         <div class="flex items-center space-x-4">
           <div class="w-12 h-12 bg-indigo-200 rounded-full flex items-center justify-center">
             <span class="text-indigo-700 font-semibold text-lg">${initials(v.name)}</span></div>
-          <div><p class="font-semibold text-gray-900">${esc(v.name)}</p>
+          <div><p class="font-semibold text-gray-900">${esc(v.name)}
+            ${findBlock(v) ? '<span class="ml-2 px-2 py-0.5 text-xs bg-red-100 text-red-700 rounded-full">⚠ Blacklisted</span>' : ''}</p>
           <p class="text-sm text-gray-600">${esc(v.company)}</p></div>
         </div>
         <div class="text-sm text-gray-600">
           <p>Visiting: ${esc(v.host)}</p><p class="text-gray-500">Since ${fmt(v.check_in)}</p></div>
-        <button onclick="checkOut(${v.id})" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Check Out</button>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="notifyHost(${v.id})" class="px-3 py-2 bg-indigo-100 text-indigo-700 rounded-lg text-sm">Notify host</button>
+          <button onclick="printBadge(${v.id})" class="px-3 py-2 bg-gray-200 text-gray-800 rounded-lg text-sm">Badge</button>
+          <button onclick="checkOut(${v.id})" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Check Out</button>
+        </div>
       </div>`).join('')}
       </div></div>`
 }
@@ -158,8 +277,20 @@ function checkinView() {
       ${FIELDS.map(([k, l, p]) => `<div>
         <label class="block text-sm font-medium text-gray-700 mb-2">${l}</label>
         <input id="f_${k}" placeholder="${p}" class="${inp}"></div>`).join('')}
-      <button onclick="checkIn()" class="w-full mt-4 px-6 py-3 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-md">Check In Visitor</button>
+      <button onclick="checkIn()" class="w-full mt-4 ${btn}">Check In Visitor</button>
     </div></div>`
+}
+
+function doneView() {
+  const v = S.last
+  return `<div class="bg-white rounded-lg shadow-md p-8 max-w-md mx-auto text-center space-y-4">
+    <div class="mx-auto w-14 h-14 bg-green-100 text-green-600 rounded-full flex items-center justify-center">${icon('check', 'w-8 h-8')}</div>
+    <h2 class="text-xl font-bold text-gray-900">${esc(v.name)} checked in</h2>
+    <p class="text-gray-600 text-sm">Visiting ${esc(v.host)} · ${fmt(v.check_in)}</p>
+    <button onclick="printBadge(${v.id})" class="w-full ${btn}">Print badge</button>
+    <button onclick="notifyHost(${v.id})" class="w-full px-6 py-3 bg-indigo-100 text-indigo-700 font-semibold rounded-lg">Notify host</button>
+    <button onclick="setTab('checkin')" class="w-full px-6 py-3 text-gray-600">Check in another visitor</button>
+  </div>`
 }
 
 function visitorsView() {
@@ -174,18 +305,83 @@ function visitorsView() {
       </div></div>
     <div class="overflow-x-auto"><table class="w-full">
       <thead class="bg-gray-50"><tr>
-        ${['Visitor','Company','Host','Purpose','Check-In','Check-Out','Status','Action'].map(h =>
+        ${['Visitor','Company','Host','Purpose','Vehicle / Parcel','Check-In','Check-Out','Status','Action'].map(h =>
           `<th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">${h}</th>`).join('')}
       </tr></thead><tbody id="tbody">${rows()}</tbody></table></div></div>`
 }
 
+function reportsView() {
+  const list = reportList()
+  const unique = new Set(list.map(v => v.name.trim().toLowerCase())).size
+  const hostCount = {}
+  list.forEach(v => hostCount[v.host] = (hostCount[v.host] || 0) + 1)
+  const top = Object.entries(hostCount).sort((a, b) => b[1] - a[1]).slice(0, 5)
+  return `<div class="space-y-6">
+    <div class="bg-white rounded-lg shadow-md p-6 flex flex-wrap gap-4 items-end">
+      <div><label class="block text-sm text-gray-700 mb-1">From</label>
+        <input type="date" value="${S.repFrom}" onchange="S.repFrom=this.value; render()" class="px-3 py-2 border rounded-lg"></div>
+      <div><label class="block text-sm text-gray-700 mb-1">To</label>
+        <input type="date" value="${S.repTo}" onchange="S.repTo=this.value; render()" class="px-3 py-2 border rounded-lg"></div>
+      <button onclick="exportCsv()" class="${btn}">Export CSV</button>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+      ${statCard('Total Visits', list.length, 'blue', 'users')}
+      ${statCard('Unique Visitors', unique, 'green', 'check')}
+      ${statCard('Avg. Duration', avgHours(list), 'purple', 'clock')}
+    </div>
+    <div class="bg-white rounded-lg shadow-md p-6">
+      <h2 class="text-lg font-bold mb-3">Most visited hosts</h2>
+      ${top.length ? top.map(([h, n]) => `<div class="flex justify-between py-2 border-t text-sm">
+        <span>${esc(h)}</span><span class="font-semibold">${n}</span></div>`).join('')
+        : '<p class="text-gray-500 text-sm">No visits in this range.</p>'}
+    </div></div>`
+}
+
+function blacklistView() {
+  return `<div class="space-y-6 max-w-2xl">
+    <div class="bg-white rounded-lg shadow-md p-6 space-y-3">
+      <h2 class="text-xl font-bold text-gray-900">Add to blacklist</h2>
+      <input id="b_name" placeholder="Full name *" class="${inp}">
+      <input id="b_phone" placeholder="Phone (optional)" class="${inp}">
+      <input id="b_reason" placeholder="Reason (optional)" class="${inp}">
+      <button onclick="addBlock()" class="w-full ${btn}">Add</button>
+    </div>
+    <div class="bg-white rounded-lg shadow-md p-6">
+      <h2 class="text-lg font-bold mb-3">Blacklisted visitors</h2>
+      ${S.blacklist.length ? '' : '<p class="text-gray-500 text-sm">Nobody is blacklisted.</p>'}
+      ${S.blacklist.map(b => `<div class="flex justify-between items-center py-3 border-t">
+        <div><p class="font-medium">${esc(b.name)} <span class="text-gray-500 text-sm">${esc(b.phone)}</span></p>
+        <p class="text-sm text-gray-600">${esc(b.reason)}</p></div>
+        <button onclick="removeBlock(${b.id})" class="text-red-600 text-sm">Remove</button></div>`).join('')}
+    </div></div>`
+}
+
+function workersView() {
+  const me = S.session.user.id
+  return `<div class="bg-white rounded-lg shadow-md p-6 max-w-2xl space-y-1">
+    <h2 class="text-xl font-bold text-gray-900">Workers</h2>
+    <p class="text-sm text-gray-500 pb-3">To add or remove a login, use Supabase → Authentication → Users. New logins appear here automatically.</p>
+    ${S.workers.map(w => `<div class="flex justify-between items-center py-3 border-t">
+      <div><p class="font-medium break-all">${esc(w.email)}</p>
+        <span class="text-xs px-2 py-0.5 rounded-full ${w.role === 'admin'
+          ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-700'}">${esc(w.role)}</span></div>
+      ${w.id === me ? '<span class="text-xs text-gray-400">You</span>'
+        : `<button onclick="setRole('${w.id}','${w.role === 'admin' ? 'staff' : 'admin'}')" class="text-indigo-600 text-sm">
+            ${w.role === 'admin' ? 'Make staff' : 'Make admin'}</button>`}
+    </div>`).join('')}</div>`
+}
+
 function render() {
   if (!S.session) { $('app').innerHTML = loginView(); return }
-  const tab = (id, label) => `<button onclick="setTab('${id}')"
-    class="py-4 px-3 border-b-2 font-medium text-sm transition ${S.tab === id
+  if (ADMIN_TABS.includes(S.tab) && !isAdmin()) S.tab = 'dashboard'
+  const tabs = [['dashboard', 'Dashboard'], ['checkin', 'Check-In'], ['visitors', 'All Visitors']]
+  if (isAdmin()) tabs.push(['reports', 'Reports'], ['blacklist', 'Blacklist'], ['workers', 'Workers'])
+  const tabBtn = ([id, label]) => `<button onclick="setTab('${id}')"
+    class="py-4 px-3 border-b-2 font-medium text-sm transition ${(S.tab === id || (id === 'checkin' && S.tab === 'done'))
       ? 'border-indigo-600 text-indigo-600'
       : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}">${label}</button>`
-  const views = { dashboard: dashboardView, checkin: checkinView, visitors: visitorsView }
+  const views = { dashboard: dashboardView, checkin: checkinView, done: doneView, visitors: visitorsView,
+    reports: reportsView, blacklist: blacklistView, workers: workersView }
   $('app').innerHTML = `
     <header class="bg-white shadow-md">
       <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
@@ -194,26 +390,32 @@ function render() {
           <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Visitor Management</h1>
         </div>
         <div class="flex items-center space-x-4">
-          <span class="relative text-gray-600">${icon('bell')}
-            <span class="absolute top-0 right-0 w-2 h-2 bg-red-500 rounded-full"></span></span>
+          <button onclick="load()" class="text-gray-600" title="Refresh">${icon('refresh', 'w-5 h-5')}</button>
           <div class="text-sm text-gray-600 text-right">
             <div class="font-semibold max-w-[8rem] truncate">${esc(S.session.user.email)}</div>
-            <button onclick="db.auth.signOut()" class="text-xs text-indigo-600">Sign out</button>
+            <div class="text-xs"><span class="text-gray-500">${isAdmin() ? 'Admin' : 'Staff'}</span> ·
+              <button onclick="db.auth.signOut()" class="text-indigo-600">Sign out</button></div>
           </div>
         </div>
       </div>
     </header>
     <nav class="bg-white border-b border-gray-200 shadow-sm">
-      <div class="max-w-7xl mx-auto px-4 flex space-x-6">
-        ${tab('dashboard','Dashboard')}${tab('checkin','Check-In')}${tab('visitors','All Visitors')}
+      <div class="max-w-7xl mx-auto px-4 flex space-x-6 overflow-x-auto whitespace-nowrap">
+        ${tabs.map(tabBtn).join('')}
       </div>
     </nav>
     <main class="max-w-7xl mx-auto px-4 py-8">${views[S.tab]()}</main>`
 }
 
 db.auth.onAuthStateChange((_event, session) => {
+  const prev = S.session
   S.session = session
-  setTimeout(() => session ? load() : render(), 0)
+  if (!session) {
+    S.profile = null; S.tab = 'dashboard'; S.visitors = []
+    setTimeout(render, 0)
+    return
+  }
+  if (!prev || prev.user.id !== session.user.id) setTimeout(load, 0)
 })
 </script>
 </body>
