@@ -9,6 +9,13 @@
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
+:root{--brand:#4f46e5}
+.bg-indigo-600{background-color:var(--brand)!important}
+.hover\:bg-indigo-700:hover{background-color:var(--brand)!important;filter:brightness(.9)}
+.text-indigo-600,.text-indigo-700{color:var(--brand)!important}
+.border-indigo-600{border-color:var(--brand)!important}
+.bg-indigo-100{background-color:color-mix(in srgb,var(--brand) 15%,white)!important}
+.bg-indigo-200{background-color:color-mix(in srgb,var(--brand) 25%,white)!important}
 #badge{display:none}
 @media print{#app,#modal{display:none!important}#badge{display:block!important}body{background:#fff!important}}
 </style>
@@ -28,6 +35,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
 const fmt = (t) => t ? new Date(t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '-'
 const initials = (n) => esc(String(n || '?').split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase())
 const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+const HEX = /^#[0-9a-fA-F]{6}$/
 
 const ICONS = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -53,14 +61,26 @@ const FIELDS = [
   ['parcel', 'Parcel / Items Brought (optional)', 'e.g. 2 boxes, laptop bag']
 ]
 const PRE_FIELDS = FIELDS.slice(0, 6)
-const ADMIN_TABS = ['reports', 'blacklist', 'workers']
 
 let S = {
-  session: null, profile: null, tab: 'dashboard', visitors: [], blacklist: [],
-  workers: [], prereg: [], pending: null, search: '', last: null,
+  session: null, platform: false, orgs: [], orgId: null, members: [], profiles: [],
+  tab: 'dashboard', visitors: [], blacklist: [], prereg: [], pending: null,
+  search: '', last: null,
   repFrom: iso(new Date(Date.now() - 30 * 864e5)), repTo: iso(new Date())
 }
-const isAdmin = () => !!S.profile && S.profile.role === 'admin'
+const org = () => S.orgs.find(o => o.id === S.orgId) || {}
+const myRole = () => {
+  if (S.platform) return 'admin'
+  const m = S.members.find(x => x.user_id === S.session.user.id && x.org_id === S.orgId)
+  return m ? m.role : 'staff'
+}
+const isAdmin = () => myRole() === 'admin'
+const emailOf = (uid) => (S.profiles.find(p => p.id === uid) || {}).email || uid
+
+function applyBrand() {
+  const c = org().brand_color
+  document.documentElement.style.setProperty('--brand', HEX.test(c || '') ? c : '#4f46e5')
+}
 
 /* ---------- auth ---------- */
 function loginView() {
@@ -105,20 +125,42 @@ function closeModal() { $('modal').innerHTML = '' }
 
 /* ---------- data ---------- */
 async function load() {
-  const uid = S.session.user.id
-  const [v, b, p, pr] = await Promise.all([
-    db.from('visitors').select('*').order('check_in', { ascending: false }),
-    db.from('blacklist').select('*').order('created_at', { ascending: false }),
-    db.from('profiles').select('*').order('email'),
-    db.from('preregistrations').select('*').order('expected_date').limit(500)
+  const [pa, o, m, p] = await Promise.all([
+    db.from('platform_admins').select('user_id').maybeSingle(),
+    db.from('organizations').select('*').order('name'),
+    db.from('memberships').select('*'),
+    db.from('profiles').select('*').order('email')
+  ])
+  S.platform = !!pa.data
+  S.orgs = o.data || []
+  S.members = m.data || []
+  S.profiles = p.data || []
+  if (!S.orgs.length) {
+    S.orgId = null; S.visitors = []; S.blacklist = []; S.prereg = []
+    return render()
+  }
+  if (!S.orgs.some(x => x.id === S.orgId)) {
+    const saved = localStorage.getItem('orgId')
+    S.orgId = S.orgs.some(x => x.id === saved) ? saved : S.orgs[0].id
+  }
+  localStorage.setItem('orgId', S.orgId)
+  const [v, b, pr] = await Promise.all([
+    db.from('visitors').select('*').eq('org_id', S.orgId).order('check_in', { ascending: false }),
+    db.from('blacklist').select('*').eq('org_id', S.orgId).order('created_at', { ascending: false }),
+    db.from('preregistrations').select('*').eq('org_id', S.orgId).order('expected_date').limit(500)
   ])
   if (v.error) return alert(v.error.message)
   S.visitors = v.data
   S.blacklist = b.data || []
-  S.workers = p.data || []
   S.prereg = pr.data || []
-  S.profile = S.workers.find(x => x.id === uid) || { role: 'staff' }
   render()
+}
+
+function switchOrg(id) {
+  S.orgId = id
+  S.tab = 'dashboard'
+  S.search = ''
+  load()
 }
 
 function findBlock(row) {
@@ -173,7 +215,7 @@ async function uploadMedia() {
     for (const [file, folder, key, max] of [[pf, 'photos', 'photo_path', 900], [idf, 'ids', 'id_path', 1280]]) {
       if (!file) continue
       const blob = await compress(file, max)
-      const path = `${folder}/${crypto.randomUUID()}.jpg`
+      const path = `${S.orgId}/${folder}/${crypto.randomUUID()}.jpg`
       const { error } = await db.storage.from('visitor-media').upload(path, blob, { contentType: 'image/jpeg' })
       if (error) throw error
       out[key] = path
@@ -209,7 +251,8 @@ async function checkIn() {
   if (hit && !confirm(`⚠ BLACKLISTED: ${hit.name}\nReason: ${hit.reason || 'none given'}\n\nCheck in anyway?`)) return
   const media = await uploadMedia()
   if (media === false) return
-  const { data, error } = await db.from('visitors').insert({ ...row, ...media }).select().single()
+  const { data, error } = await db.from('visitors')
+    .insert({ ...row, ...media, org_id: S.orgId }).select().single()
   if (error) return alert(error.message)
   S.last = data
   S.tab = 'done'
@@ -257,6 +300,7 @@ async function addPrereg() {
   if (hit && !confirm(`⚠ BLACKLISTED: ${hit.name}\nReason: ${hit.reason || 'none given'}\n\nPre-register anyway?`)) return
   row.expected_date = $('p_date').value || iso(new Date())
   row.code = newCode()
+  row.org_id = S.orgId
   const { data, error } = await db.from('preregistrations').insert(row).select().single()
   if (error) return alert(error.message)
   await load()
@@ -297,7 +341,8 @@ function startCheckin(id) {
 async function handleCode(raw) {
   const code = String(raw || '').trim().toUpperCase()
   if (!code) return
-  const { data, error } = await db.from('preregistrations').select('*').eq('code', code).maybeSingle()
+  const { data, error } = await db.from('preregistrations').select('*')
+    .eq('code', code).eq('org_id', S.orgId).maybeSingle()
   if (error) return alert(error.message)
   if (!data) return alert('Code not found.')
   if (data.status !== 'expected') return alert('This code is already ' + data.status.replace('_', ' ') + '.')
@@ -319,7 +364,7 @@ async function confirmPre() {
   if (claim.error) return alert(claim.error.message)
   if (!claim.data.length) return alert('This code was already used or cancelled.')
   const row = { name: p.name, company: p.company, host: p.host, purpose: p.purpose,
-    email: p.email, phone: p.phone, ...media }
+    email: p.email, phone: p.phone, org_id: S.orgId, ...media }
   const ins = await db.from('visitors').insert(row).select().single()
   if (ins.error) {
     await db.from('preregistrations').update({ status: 'expected' }).eq('id', p.id)
@@ -356,12 +401,13 @@ async function stopScan() {
   if (r) r.classList.add('hidden')
 }
 
-/* ---------- blacklist & workers ---------- */
+/* ---------- blacklist, workers, clients ---------- */
 async function addBlock() {
   const name = $('b_name').value.trim()
   if (!name) return alert('Name is required')
   const { error } = await db.from('blacklist').insert({
-    name, phone: $('b_phone').value.trim() || null, reason: $('b_reason').value.trim() || null })
+    name, phone: $('b_phone').value.trim() || null,
+    reason: $('b_reason').value.trim() || null, org_id: S.orgId })
   if (error) return alert(error.message)
   load()
 }
@@ -373,8 +419,54 @@ async function removeBlock(id) {
   else load()
 }
 
-async function setRole(id, role) {
-  const { error } = await db.from('profiles').update({ role }).eq('id', id)
+async function setRole(uid, role) {
+  const { error } = await db.from('memberships').update({ role })
+    .eq('user_id', uid).eq('org_id', S.orgId)
+  if (error) alert(error.message)
+  else load()
+}
+
+async function addOrg() {
+  const name = $('o_name').value.trim()
+  if (!name) return alert('Client name is required')
+  const color = $('o_color').value.trim()
+  if (color && !HEX.test(color)) return alert('Color must look like #1e40af')
+  const { data, error } = await db.from('organizations').insert({
+    name, brand_color: color || '#4f46e5', logo_url: $('o_logo').value.trim() || null
+  }).select().single()
+  if (error) return alert(error.message)
+  S.orgId = data.id
+  S.tab = 'clients'
+  load()
+}
+
+async function editOrg(id) {
+  const o = S.orgs.find(x => x.id === id)
+  const name = prompt('Client name', o.name)
+  if (name === null) return
+  const color = prompt('Brand color (e.g. #1e40af)', o.brand_color)
+  if (color === null) return
+  const logo = prompt('Logo image link (leave empty for none)', o.logo_url || '')
+  if (logo === null) return
+  if (!name.trim()) return alert('Name cannot be empty')
+  if (!HEX.test(color.trim())) return alert('Color must look like #1e40af')
+  const { error } = await db.from('organizations').update({
+    name: name.trim(), brand_color: color.trim(), logo_url: logo.trim() || null }).eq('id', id)
+  if (error) alert(error.message)
+  else load()
+}
+
+async function assignUser(uid) {
+  const oid = $('as_org_' + uid).value
+  const role = $('as_role_' + uid).value
+  const { error } = await db.from('memberships').insert({ user_id: uid, org_id: oid, role })
+  if (error) alert(error.message)
+  else load()
+}
+
+async function removeMember(uid, oid) {
+  if (!confirm('Remove this login from the client? (The login itself stays in Supabase.)')) return
+  const { error } = await db.from('memberships').delete().eq('user_id', uid).eq('org_id', oid)
   if (error) alert(error.message)
   else load()
 }
@@ -386,6 +478,7 @@ const findVisitor = (id) => S.visitors.find(x => x.id === id) || S.last
 function printBadge(id) {
   const v = findVisitor(id)
   $('badge').innerHTML = `<div style="width:90mm;border:2px solid #000;padding:8mm;font-family:sans-serif;text-align:center">
+    <div style="font-size:11pt">${esc(org().name)}</div>
     <div style="font-size:14pt;letter-spacing:4px">VISITOR</div>
     <div style="font-size:24pt;font-weight:bold;margin:6mm 0">${esc(v.name)}</div>
     <div>${esc(v.company)}</div>
@@ -537,7 +630,7 @@ function expectedView() {
     </div>
     <div class="bg-white rounded-lg shadow-md p-6 space-y-3">
       <h2 class="text-xl font-bold text-gray-900">Pre-register a visitor</h2>
-      ${PRE_FIELDS.map(([k, l, p]) => `<input id="p_${k}" placeholder="${l}" class="${inp}">`).join('')}
+      ${PRE_FIELDS.map(([k, l]) => `<input id="p_${k}" placeholder="${l}" class="${inp}">`).join('')}
       <div><label class="block text-sm text-gray-700 mb-1">Expected date</label>
         <input id="p_date" type="date" value="${today}" class="${inp}"></div>
       <button onclick="addPrereg()" class="w-full ${btn}">Create code &amp; QR</button>
@@ -641,26 +734,85 @@ function blacklistView() {
 
 function workersView() {
   const me = S.session.user.id
+  const list = S.members.filter(m => m.org_id === S.orgId)
   return `<div class="bg-white rounded-lg shadow-md p-6 max-w-2xl space-y-1">
     <h2 class="text-xl font-bold text-gray-900">Workers</h2>
-    <p class="text-sm text-gray-500 pb-3">To add or remove a login, use Supabase → Authentication → Users. New logins appear here automatically.</p>
-    ${S.workers.map(w => `<div class="flex justify-between items-center py-3 border-t">
-      <div><p class="font-medium break-all">${esc(w.email)}</p>
+    <p class="text-sm text-gray-500 pb-3">${S.platform
+      ? 'Create logins in Supabase, then assign them in the Clients tab.'
+      : 'To add or remove a login, contact your service provider.'}</p>
+    ${list.map(w => `<div class="flex justify-between items-center py-3 border-t">
+      <div><p class="font-medium break-all">${esc(emailOf(w.user_id))}</p>
         <span class="text-xs px-2 py-0.5 rounded-full ${w.role === 'admin'
           ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-700'}">${esc(w.role)}</span></div>
-      ${w.id === me ? '<span class="text-xs text-gray-400">You</span>'
-        : `<button onclick="setRole('${w.id}','${w.role === 'admin' ? 'staff' : 'admin'}')" class="text-indigo-600 text-sm">
+      ${w.user_id === me ? '<span class="text-xs text-gray-400">You</span>'
+        : `<button onclick="setRole('${w.user_id}','${w.role === 'admin' ? 'staff' : 'admin'}')" class="text-indigo-600 text-sm">
             ${w.role === 'admin' ? 'Make staff' : 'Make admin'}</button>`}
     </div>`).join('')}</div>`
+}
+
+function clientsView() {
+  const assigned = new Set(S.members.map(m => m.user_id))
+  const free = S.profiles.filter(p => !assigned.has(p.id))
+  return `<div class="space-y-6 max-w-2xl">
+    <div class="bg-white rounded-lg shadow-md p-6 space-y-3">
+      <h2 class="text-xl font-bold text-gray-900">Add a client</h2>
+      <input id="o_name" placeholder="Client name *" class="${inp}">
+      <input id="o_color" placeholder="Brand color, e.g. #1e40af (optional)" class="${inp}">
+      <input id="o_logo" placeholder="Logo image link (optional)" class="${inp}">
+      <button onclick="addOrg()" class="w-full ${btn}">Add client</button>
+    </div>
+    <div class="bg-white rounded-lg shadow-md p-6">
+      <h2 class="text-lg font-bold mb-3">Clients</h2>
+      ${S.orgs.map(o => {
+        const mem = S.members.filter(m => m.org_id === o.id)
+        return `<div class="py-3 border-t space-y-2">
+          <p class="font-medium">${esc(o.name)} <span class="text-xs text-gray-500">${mem.length} login(s)</span></p>
+          <div class="flex gap-4 text-sm">
+            <button onclick="switchOrg('${o.id}')" class="text-indigo-600">Open</button>
+            <button onclick="editOrg('${o.id}')" class="text-indigo-600">Edit name / branding</button>
+          </div>
+          ${mem.map(m => `<div class="flex justify-between text-sm pl-3">
+            <span class="break-all">${esc(emailOf(m.user_id))} · ${esc(m.role)}</span>
+            <button onclick="removeMember('${m.user_id}','${o.id}')" class="text-red-600">Remove</button></div>`).join('')}
+        </div>`
+      }).join('')}
+    </div>
+    <div class="bg-white rounded-lg shadow-md p-6">
+      <h2 class="text-lg font-bold mb-1">Logins not assigned to a client</h2>
+      <p class="text-sm text-gray-500 mb-3">Create the login in Supabase → Authentication → Users, then assign it here.</p>
+      ${free.length ? '' : '<p class="text-gray-500 text-sm">None.</p>'}
+      ${free.map(p => `<div class="py-3 border-t space-y-2">
+        <p class="break-all">${esc(p.email)}</p>
+        <div class="flex flex-wrap gap-2">
+          <select id="as_org_${p.id}" class="px-3 py-2 border rounded-lg">
+            ${S.orgs.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select>
+          <select id="as_role_${p.id}" class="px-3 py-2 border rounded-lg">
+            <option value="staff">Staff</option><option value="admin">Admin</option></select>
+          <button onclick="assignUser('${p.id}')" class="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm">Assign</button>
+        </div></div>`).join('')}
+    </div></div>`
 }
 
 function render() {
   stopScan()
   if (!S.session) { $('app').innerHTML = loginView(); return }
-  if (ADMIN_TABS.includes(S.tab) && !isAdmin()) S.tab = 'dashboard'
+  applyBrand()
+  let tabs = []
+  if (S.orgId) {
+    tabs = [['dashboard', 'Dashboard'], ['checkin', 'Check-In'], ['expected', 'Expected'], ['visitors', 'All Visitors']]
+    if (isAdmin()) tabs.push(['reports', 'Reports'], ['blacklist', 'Blacklist'], ['workers', 'Workers'])
+  }
+  if (S.platform) tabs.push(['clients', 'Clients'])
+  if (!tabs.length) {
+    $('app').innerHTML = `<div class="min-h-screen flex items-center justify-center p-4">
+      <div class="bg-white p-8 rounded-xl shadow-md max-w-sm text-center space-y-4">
+        <h1 class="text-xl font-bold text-gray-900">No client assigned</h1>
+        <p class="text-gray-600 text-sm">Your login isn't assigned to a client yet. Please contact your administrator.</p>
+        <button onclick="db.auth.signOut()" class="w-full ${btn}">Sign out</button></div></div>`
+    return
+  }
+  if (!tabs.some(t => t[0] === S.tab) && !(S.orgId && ['done', 'confirm'].includes(S.tab))) S.tab = tabs[0][0]
   if (S.tab === 'confirm' && !S.pending) S.tab = 'expected'
-  const tabs = [['dashboard', 'Dashboard'], ['checkin', 'Check-In'], ['expected', 'Expected'], ['visitors', 'All Visitors']]
-  if (isAdmin()) tabs.push(['reports', 'Reports'], ['blacklist', 'Blacklist'], ['workers', 'Workers'])
   const tabBtn = ([id, label]) => {
     const active = S.tab === id || (id === 'checkin' && S.tab === 'done') || (id === 'expected' && S.tab === 'confirm')
     return `<button onclick="setTab('${id}')"
@@ -669,24 +821,34 @@ function render() {
         : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}">${label}</button>`
   }
   const views = { dashboard: dashboardView, checkin: checkinView, done: doneView, expected: expectedView,
-    confirm: confirmView, visitors: visitorsView, reports: reportsView, blacklist: blacklistView, workers: workersView }
+    confirm: confirmView, visitors: visitorsView, reports: reportsView, blacklist: blacklistView,
+    workers: workersView, clients: clientsView }
+  const o = org()
+  const roleLabel = S.platform ? 'Owner' : (isAdmin() ? 'Admin' : 'Staff')
   $('app').innerHTML = `
     <header class="bg-white shadow-md">
       <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
-        <div class="flex items-center space-x-3">
-          <div class="bg-indigo-600 p-2 rounded-lg text-white">${icon('users')}</div>
-          <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Visitor Management</h1>
+        <div class="flex items-center space-x-3 min-w-0">
+          ${o.logo_url
+            ? `<img src="${esc(o.logo_url)}" class="h-10 w-10 rounded-lg object-contain" onerror="this.style.display='none'">`
+            : `<div class="bg-indigo-600 p-2 rounded-lg text-white">${icon('users')}</div>`}
+          <h1 class="text-xl sm:text-2xl font-bold text-gray-900 truncate">${esc(o.name || 'Visitor Management')}</h1>
         </div>
         <div class="flex items-center space-x-4">
           <button onclick="load()" class="text-gray-600" title="Refresh">${icon('refresh', 'w-5 h-5')}</button>
           <div class="text-sm text-gray-600 text-right">
             <div class="font-semibold max-w-[8rem] truncate">${esc(S.session.user.email)}</div>
-            <div class="text-xs"><span class="text-gray-500">${isAdmin() ? 'Admin' : 'Staff'}</span> ·
+            <div class="text-xs"><span class="text-gray-500">${roleLabel}</span> ·
               <button onclick="db.auth.signOut()" class="text-indigo-600">Sign out</button></div>
           </div>
         </div>
       </div>
     </header>
+    ${S.orgs.length > 1 ? `<div class="bg-white border-b px-4 py-2 text-sm flex items-center gap-2">
+      <span class="text-gray-500">Client:</span>
+      <select onchange="switchOrg(this.value)" class="px-2 py-1 border rounded-lg">
+        ${S.orgs.map(x => `<option value="${x.id}" ${x.id === S.orgId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+      </select></div>` : ''}
     <nav class="bg-white border-b border-gray-200 shadow-sm">
       <div class="max-w-7xl mx-auto px-4 flex space-x-6 overflow-x-auto whitespace-nowrap">
         ${tabs.map(tabBtn).join('')}
@@ -699,7 +861,8 @@ db.auth.onAuthStateChange((_event, session) => {
   const prev = S.session
   S.session = session
   if (!session) {
-    S.profile = null; S.tab = 'dashboard'; S.visitors = []; S.prereg = []
+    S.platform = false; S.orgs = []; S.orgId = null; S.members = []; S.profiles = []
+    S.visitors = []; S.blacklist = []; S.prereg = []; S.pending = null; S.tab = 'dashboard'
     setTimeout(render, 0)
     return
   }
