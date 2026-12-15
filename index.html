@@ -29,6 +29,10 @@ const SUPABASE_URL = 'https://xgpmndncrovenkfbjumx.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_K8HdV0tVNE0fAqkCa9DR3g_6389QhAg'
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
 
+// Change to true when you are ready to sell to separate clients.
+const MULTI_CLIENT = false
+const APP_NAME = 'Visitor Management'
+
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -78,7 +82,7 @@ const isAdmin = () => myRole() === 'admin'
 const emailOf = (uid) => (S.profiles.find(p => p.id === uid) || {}).email || uid
 
 function applyBrand() {
-  const c = org().brand_color
+  const c = MULTI_CLIENT ? org().brand_color : null
   document.documentElement.style.setProperty('--brand', HEX.test(c || '') ? c : '#4f46e5')
 }
 
@@ -88,7 +92,7 @@ function loginView() {
     <div class="bg-white p-8 rounded-xl shadow-md w-full max-w-sm space-y-4">
       <div class="flex items-center space-x-3">
         <div class="bg-indigo-600 p-2 rounded-lg text-white">${icon('users')}</div>
-        <h1 class="text-xl font-bold text-gray-900">Visitor Management</h1>
+        <h1 class="text-xl font-bold text-gray-900">${APP_NAME}</h1>
       </div>
       <input id="email" type="email" placeholder="Email" class="${inp}">
       <input id="password" type="password" placeholder="Password" class="${inp}">
@@ -101,6 +105,14 @@ async function login() {
   const { error } = await db.auth.signInWithPassword(
     { email: $('email').value, password: $('password').value })
   if (error) $('err').textContent = error.message
+}
+
+async function changePassword() {
+  const p = prompt('New password (at least 8 characters)')
+  if (p === null) return
+  if (p.length < 8) return alert('Password must be at least 8 characters')
+  const { error } = await db.auth.updateUser({ password: p })
+  alert(error ? error.message : 'Password changed.')
 }
 
 /* ---------- helpers ---------- */
@@ -139,8 +151,11 @@ async function load() {
     S.orgId = null; S.visitors = []; S.blacklist = []; S.prereg = []
     return render()
   }
-  if (!S.orgs.some(x => x.id === S.orgId)) {
-    const saved = localStorage.getItem('orgId')
+  const mine = S.members.find(x => x.user_id === S.session.user.id)
+  const saved = localStorage.getItem('orgId')
+  if (!MULTI_CLIENT) {
+    S.orgId = mine ? mine.org_id : S.orgs[0].id
+  } else if (!S.orgs.some(x => x.id === S.orgId)) {
     S.orgId = S.orgs.some(x => x.id === saved) ? saved : S.orgs[0].id
   }
   localStorage.setItem('orgId', S.orgId)
@@ -401,7 +416,7 @@ async function stopScan() {
   if (r) r.classList.add('hidden')
 }
 
-/* ---------- blacklist, workers, clients ---------- */
+/* ---------- blacklist, workers, logins, clients ---------- */
 async function addBlock() {
   const name = $('b_name').value.trim()
   if (!name) return alert('Name is required')
@@ -424,6 +439,35 @@ async function setRole(uid, role) {
     .eq('user_id', uid).eq('org_id', S.orgId)
   if (error) alert(error.message)
   else load()
+}
+
+function genPass() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+  const a = new Uint32Array(12)
+  crypto.getRandomValues(a)
+  $('l_pass').value = Array.from(a, n => chars[n % chars.length]).join('')
+}
+
+async function addLogin() {
+  const email = $('l_email').value.trim()
+  const password = $('l_pass').value
+  const role = $('l_role').value
+  const org_id = $('l_org') ? $('l_org').value : S.orgId
+  if (!email || !password) return alert('Email and password are required')
+  if (password.length < 8) return alert('Password must be at least 8 characters')
+  const { data, error } = await db.functions.invoke('create-login',
+    { body: { email, password, org_id, role } })
+  if (error) {
+    let msg = error.message
+    try {
+      const j = await error.context.json()
+      if (j && j.error) msg = j.error
+    } catch (_) {}
+    return alert(msg)
+  }
+  if (data && data.error) return alert(data.error)
+  alert('Login created for ' + email + '. Share the password privately.')
+  load()
 }
 
 async function addOrg() {
@@ -457,7 +501,7 @@ async function editOrg(id) {
 }
 
 async function assignUser(uid) {
-  const oid = $('as_org_' + uid).value
+  const oid = $('as_org_' + uid) ? $('as_org_' + uid).value : S.orgId
   const role = $('as_role_' + uid).value
   const { error } = await db.from('memberships').insert({ user_id: uid, org_id: oid, role })
   if (error) alert(error.message)
@@ -465,7 +509,7 @@ async function assignUser(uid) {
 }
 
 async function removeMember(uid, oid) {
-  if (!confirm('Remove this login from the client? (The login itself stays in Supabase.)')) return
+  if (!confirm('Remove this login\'s access? (The login itself stays in Supabase.)')) return
   const { error } = await db.from('memberships').delete().eq('user_id', uid).eq('org_id', oid)
   if (error) alert(error.message)
   else load()
@@ -478,7 +522,7 @@ const findVisitor = (id) => S.visitors.find(x => x.id === id) || S.last
 function printBadge(id) {
   const v = findVisitor(id)
   $('badge').innerHTML = `<div style="width:90mm;border:2px solid #000;padding:8mm;font-family:sans-serif;text-align:center">
-    <div style="font-size:11pt">${esc(org().name)}</div>
+    ${MULTI_CLIENT ? `<div style="font-size:11pt">${esc(org().name)}</div>` : ''}
     <div style="font-size:14pt;letter-spacing:4px">VISITOR</div>
     <div style="font-size:24pt;font-weight:bold;margin:6mm 0">${esc(v.name)}</div>
     <div>${esc(v.company)}</div>
@@ -732,28 +776,64 @@ function blacklistView() {
     </div></div>`
 }
 
+function loginForm() {
+  return `<div class="bg-white rounded-lg shadow-md p-6 space-y-3">
+    <h2 class="text-xl font-bold text-gray-900">Add a login</h2>
+    <input id="l_email" type="email" placeholder="Email *" class="${inp}">
+    <div class="flex gap-2">
+      <input id="l_pass" type="text" autocomplete="off" placeholder="Password (min 8 characters) *" class="${inp}">
+      <button onclick="genPass()" class="px-3 py-2 bg-gray-100 rounded-lg text-sm whitespace-nowrap">Generate</button>
+    </div>
+    ${MULTI_CLIENT ? `<select id="l_org" class="${inp}">
+      ${S.orgs.map(o => `<option value="${o.id}" ${o.id === S.orgId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
+    </select>` : ''}
+    <select id="l_role" class="${inp}">
+      <option value="staff">Staff</option><option value="admin">Admin</option></select>
+    <button id="goBtn" onclick="withBusy(addLogin)" class="w-full ${btn}">Create login</button>
+    <p class="text-xs text-gray-500">The worker signs in with this email and password. Share the password privately.</p>
+  </div>`
+}
+
 function workersView() {
   const me = S.session.user.id
   const list = S.members.filter(m => m.org_id === S.orgId)
-  return `<div class="bg-white rounded-lg shadow-md p-6 max-w-2xl space-y-1">
-    <h2 class="text-xl font-bold text-gray-900">Workers</h2>
-    <p class="text-sm text-gray-500 pb-3">${S.platform
-      ? 'Create logins in Supabase, then assign them in the Clients tab.'
-      : 'To add or remove a login, contact your service provider.'}</p>
-    ${list.map(w => `<div class="flex justify-between items-center py-3 border-t">
-      <div><p class="font-medium break-all">${esc(emailOf(w.user_id))}</p>
-        <span class="text-xs px-2 py-0.5 rounded-full ${w.role === 'admin'
-          ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-700'}">${esc(w.role)}</span></div>
-      ${w.user_id === me ? '<span class="text-xs text-gray-400">You</span>'
-        : `<button onclick="setRole('${w.user_id}','${w.role === 'admin' ? 'staff' : 'admin'}')" class="text-indigo-600 text-sm">
-            ${w.role === 'admin' ? 'Make staff' : 'Make admin'}</button>`}
-    </div>`).join('')}</div>`
+  const free = S.platform ? S.profiles.filter(p => !S.members.some(m => m.user_id === p.id)) : []
+  return `<div class="space-y-6 max-w-2xl">
+    ${S.platform ? loginForm() : ''}
+    <div class="bg-white rounded-lg shadow-md p-6 space-y-1">
+      <h2 class="text-xl font-bold text-gray-900">Workers</h2>
+      ${S.platform ? '' : '<p class="text-sm text-gray-500 pb-3">To add or remove a login, contact your service provider.</p>'}
+      ${list.map(w => `<div class="flex justify-between items-center py-3 border-t gap-3">
+        <div><p class="font-medium break-all">${esc(emailOf(w.user_id))}</p>
+          <span class="text-xs px-2 py-0.5 rounded-full ${w.role === 'admin'
+            ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-700'}">${esc(w.role)}</span></div>
+        ${w.user_id === me ? '<span class="text-xs text-gray-400">You</span>'
+          : `<div class="flex flex-col items-end gap-1 text-sm">
+              <button onclick="setRole('${w.user_id}','${w.role === 'admin' ? 'staff' : 'admin'}')" class="text-indigo-600">
+                ${w.role === 'admin' ? 'Make staff' : 'Make admin'}</button>
+              ${S.platform ? `<button onclick="removeMember('${w.user_id}','${S.orgId}')" class="text-red-600">Remove access</button>` : ''}
+            </div>`}
+      </div>`).join('')}
+    </div>
+    ${free.length ? `<div class="bg-white rounded-lg shadow-md p-6">
+      <h2 class="text-lg font-bold mb-1">Logins without access</h2>
+      <p class="text-sm text-gray-500 mb-3">These logins exist but can't see anything yet.</p>
+      ${free.map(p => `<div class="py-3 border-t space-y-2">
+        <p class="break-all">${esc(p.email)}</p>
+        <div class="flex gap-2">
+          <select id="as_role_${p.id}" class="px-3 py-2 border rounded-lg">
+            <option value="staff">Staff</option><option value="admin">Admin</option></select>
+          <button onclick="assignUser('${p.id}')" class="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm">Give access</button>
+        </div></div>`).join('')}
+    </div>` : ''}
+  </div>`
 }
 
 function clientsView() {
   const assigned = new Set(S.members.map(m => m.user_id))
   const free = S.profiles.filter(p => !assigned.has(p.id))
   return `<div class="space-y-6 max-w-2xl">
+    ${loginForm()}
     <div class="bg-white rounded-lg shadow-md p-6 space-y-3">
       <h2 class="text-xl font-bold text-gray-900">Add a client</h2>
       <input id="o_name" placeholder="Client name *" class="${inp}">
@@ -779,7 +859,6 @@ function clientsView() {
     </div>
     <div class="bg-white rounded-lg shadow-md p-6">
       <h2 class="text-lg font-bold mb-1">Logins not assigned to a client</h2>
-      <p class="text-sm text-gray-500 mb-3">Create the login in Supabase → Authentication → Users, then assign it here.</p>
       ${free.length ? '' : '<p class="text-gray-500 text-sm">None.</p>'}
       ${free.map(p => `<div class="py-3 border-t space-y-2">
         <p class="break-all">${esc(p.email)}</p>
@@ -802,12 +881,12 @@ function render() {
     tabs = [['dashboard', 'Dashboard'], ['checkin', 'Check-In'], ['expected', 'Expected'], ['visitors', 'All Visitors']]
     if (isAdmin()) tabs.push(['reports', 'Reports'], ['blacklist', 'Blacklist'], ['workers', 'Workers'])
   }
-  if (S.platform) tabs.push(['clients', 'Clients'])
+  if (S.platform && (MULTI_CLIENT || !S.orgId)) tabs.push(['clients', 'Clients'])
   if (!tabs.length) {
     $('app').innerHTML = `<div class="min-h-screen flex items-center justify-center p-4">
       <div class="bg-white p-8 rounded-xl shadow-md max-w-sm text-center space-y-4">
-        <h1 class="text-xl font-bold text-gray-900">No client assigned</h1>
-        <p class="text-gray-600 text-sm">Your login isn't assigned to a client yet. Please contact your administrator.</p>
+        <h1 class="text-xl font-bold text-gray-900">No access yet</h1>
+        <p class="text-gray-600 text-sm">Your login hasn't been given access yet. Please contact your administrator.</p>
         <button onclick="db.auth.signOut()" class="w-full ${btn}">Sign out</button></div></div>`
     return
   }
@@ -824,27 +903,29 @@ function render() {
     confirm: confirmView, visitors: visitorsView, reports: reportsView, blacklist: blacklistView,
     workers: workersView, clients: clientsView }
   const o = org()
+  const title = MULTI_CLIENT ? (o.name || APP_NAME) : APP_NAME
   const roleLabel = S.platform ? 'Owner' : (isAdmin() ? 'Admin' : 'Staff')
   $('app').innerHTML = `
     <header class="bg-white shadow-md">
       <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
         <div class="flex items-center space-x-3 min-w-0">
-          ${o.logo_url
+          ${MULTI_CLIENT && o.logo_url
             ? `<img src="${esc(o.logo_url)}" class="h-10 w-10 rounded-lg object-contain" onerror="this.style.display='none'">`
             : `<div class="bg-indigo-600 p-2 rounded-lg text-white">${icon('users')}</div>`}
-          <h1 class="text-xl sm:text-2xl font-bold text-gray-900 truncate">${esc(o.name || 'Visitor Management')}</h1>
+          <h1 class="text-xl sm:text-2xl font-bold text-gray-900 truncate">${esc(title)}</h1>
         </div>
         <div class="flex items-center space-x-4">
           <button onclick="load()" class="text-gray-600" title="Refresh">${icon('refresh', 'w-5 h-5')}</button>
           <div class="text-sm text-gray-600 text-right">
             <div class="font-semibold max-w-[8rem] truncate">${esc(S.session.user.email)}</div>
             <div class="text-xs"><span class="text-gray-500">${roleLabel}</span> ·
+              <button onclick="changePassword()" class="text-indigo-600">Password</button> ·
               <button onclick="db.auth.signOut()" class="text-indigo-600">Sign out</button></div>
           </div>
         </div>
       </div>
     </header>
-    ${S.orgs.length > 1 ? `<div class="bg-white border-b px-4 py-2 text-sm flex items-center gap-2">
+    ${MULTI_CLIENT && S.orgs.length > 1 ? `<div class="bg-white border-b px-4 py-2 text-sm flex items-center gap-2">
       <span class="text-gray-500">Client:</span>
       <select onchange="switchOrg(this.value)" class="px-2 py-1 border rounded-lg">
         ${S.orgs.map(x => `<option value="${x.id}" ${x.id === S.orgId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
