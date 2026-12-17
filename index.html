@@ -29,9 +29,22 @@ const SUPABASE_URL = 'https://xgpmndncrovenkfbjumx.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_K8HdV0tVNE0fAqkCa9DR3g_6389QhAg'
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
 
-// Change to true when you are ready to sell to separate clients.
-const MULTI_CLIENT = false
+const MULTI_CLIENT = true
 const APP_NAME = 'Visitor Management'
+
+const ROLES = ['admin', 'supervisor', 'guard', 'viewer']
+const ROLE_LABEL = {
+  admin: 'Company manager', supervisor: 'Supervisor',
+  guard: 'Guard / Receptionist', viewer: 'Viewer'
+}
+const PERMS = {
+  operate: ['admin', 'supervisor', 'guard'],
+  photo: ['admin', 'supervisor', 'guard'],
+  reports: ['admin', 'supervisor', 'viewer'],
+  blacklist: ['admin', 'supervisor'],
+  team: ['admin', 'supervisor'],
+  delete: ['admin']
+}
 
 const $ = (id) => document.getElementById(id)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c =>
@@ -76,9 +89,12 @@ const org = () => S.orgs.find(o => o.id === S.orgId) || {}
 const myRole = () => {
   if (S.platform) return 'admin'
   const m = S.members.find(x => x.user_id === S.session.user.id && x.org_id === S.orgId)
-  return m ? m.role : 'staff'
+  return m ? m.role : 'viewer'
 }
-const isAdmin = () => myRole() === 'admin'
+const can = (a) => S.platform || (PERMS[a] || []).includes(myRole())
+const assignable = () =>
+  (S.platform || myRole() === 'admin') ? ROLES
+    : (myRole() === 'supervisor' ? ['guard', 'viewer'] : [])
 const emailOf = (uid) => (S.profiles.find(p => p.id === uid) || {}).email || uid
 
 function applyBrand() {
@@ -156,7 +172,7 @@ async function load() {
   if (!MULTI_CLIENT) {
     S.orgId = mine ? mine.org_id : S.orgs[0].id
   } else if (!S.orgs.some(x => x.id === S.orgId)) {
-    S.orgId = S.orgs.some(x => x.id === saved) ? saved : S.orgs[0].id
+    S.orgId = S.orgs.some(x => x.id === saved) ? saved : (mine ? mine.org_id : S.orgs[0].id)
   }
   localStorage.setItem('orgId', S.orgId)
   const [v, b, pr] = await Promise.all([
@@ -192,7 +208,7 @@ function mediaFields() {
     <p class="text-sm font-medium text-gray-700">Photo &amp; ID (optional)</p>
     <div><label class="block text-xs text-gray-500 mb-1">Visitor photo</label>
       <input id="m_photo" type="file" accept="image/*" capture="user" class="text-sm w-full"></div>
-    <div><label class="block text-xs text-gray-500 mb-1">ID document photo (admins only can view)</label>
+    <div><label class="block text-xs text-gray-500 mb-1">ID document photo (managers and supervisors can view)</label>
       <input id="m_id" type="file" accept="image/*" capture="environment" class="text-sm w-full"></div>
     <label class="flex items-start gap-2 text-sm text-gray-600">
       <input id="m_consent" type="checkbox" class="mt-1">
@@ -254,7 +270,7 @@ async function showMedia(id) {
     ${photo ? `<img src="${photo}" class="rounded-lg mb-3 max-h-80 mx-auto">` : ''}
     ${v.id_path ? (idu
       ? `<p class="text-xs text-gray-500 mb-1">ID document</p><img src="${idu}" class="rounded-lg max-h-80 mx-auto">`
-      : '<p class="text-sm text-gray-500">The ID image can only be viewed by admins.</p>') : ''}`)
+      : '<p class="text-sm text-gray-500">The ID image can only be viewed by managers and supervisors.</p>') : ''}`)
 }
 
 /* ---------- check-in / out ---------- */
@@ -416,7 +432,7 @@ async function stopScan() {
   if (r) r.classList.add('hidden')
 }
 
-/* ---------- blacklist, workers, logins, clients ---------- */
+/* ---------- blacklist, team, clients ---------- */
 async function addBlock() {
   const name = $('b_name').value.trim()
   if (!name) return alert('Name is required')
@@ -438,7 +454,7 @@ async function setRole(uid, role) {
   const { error } = await db.from('memberships').update({ role })
     .eq('user_id', uid).eq('org_id', S.orgId)
   if (error) alert(error.message)
-  else load()
+  load()
 }
 
 function genPass() {
@@ -466,7 +482,9 @@ async function addLogin() {
     return alert(msg)
   }
   if (data && data.error) return alert(data.error)
-  alert('Login created for ' + email + '. Share the password privately.')
+  alert(data && data.existing
+    ? email + ' already had a login without access, so it was given access. Their password is unchanged.'
+    : 'Login created for ' + email + '. Share the password privately.')
   load()
 }
 
@@ -501,7 +519,7 @@ async function editOrg(id) {
 }
 
 async function assignUser(uid) {
-  const oid = $('as_org_' + uid) ? $('as_org_' + uid).value : S.orgId
+  const oid = $('as_org_' + uid).value
   const role = $('as_role_' + uid).value
   const { error } = await db.from('memberships').insert({ user_id: uid, org_id: oid, role })
   if (error) alert(error.message)
@@ -509,7 +527,7 @@ async function assignUser(uid) {
 }
 
 async function removeMember(uid, oid) {
-  if (!confirm('Remove this login\'s access? (The login itself stays in Supabase.)')) return
+  if (!confirm('Remove this person\'s access? Their login stays, but they will see nothing.')) return
   const { error } = await db.from('memberships').delete().eq('user_id', uid).eq('org_id', oid)
   if (error) alert(error.message)
   else load()
@@ -577,10 +595,10 @@ function rows() {
           ? 'bg-gray-100 text-gray-800' : 'bg-green-100 text-green-800'}">
           ${v.check_out ? 'Checked Out' : 'On-Site'}</span></td>
       <td class="px-6 py-4 whitespace-nowrap text-sm space-x-3">
-        ${v.check_out ? '' : `<button onclick="checkOut(${v.id})" class="text-red-600 font-medium">Check Out</button>`}
-        <button onclick="printBadge(${v.id})" class="text-indigo-600 font-medium">Badge</button>
-        ${(v.photo_path || v.id_path) ? `<button onclick="showMedia(${v.id})" class="text-indigo-600 font-medium">Photo/ID</button>` : ''}
-        ${isAdmin() ? `<button onclick="delVisitor(${v.id})" class="text-gray-500">Delete</button>` : ''}
+        ${!v.check_out && can('operate') ? `<button onclick="checkOut(${v.id})" class="text-red-600 font-medium">Check Out</button>` : ''}
+        ${can('operate') ? `<button onclick="printBadge(${v.id})" class="text-indigo-600 font-medium">Badge</button>` : ''}
+        ${(v.photo_path || v.id_path) && can('photo') ? `<button onclick="showMedia(${v.id})" class="text-indigo-600 font-medium">Photo/ID</button>` : ''}
+        ${can('delete') ? `<button onclick="delVisitor(${v.id})" class="text-gray-500">Delete</button>` : ''}
       </td></tr>`).join('')
 }
 
@@ -623,12 +641,12 @@ function dashboardView() {
         </div>
         <div class="text-sm text-gray-600">
           <p>Visiting: ${esc(v.host)}</p><p class="text-gray-500">Since ${fmt(v.check_in)}</p></div>
-        <div class="flex flex-wrap gap-2">
+        ${can('operate') ? `<div class="flex flex-wrap gap-2">
           <button onclick="notifyHost(${v.id})" class="px-3 py-2 bg-indigo-100 text-indigo-700 rounded-lg text-sm">Notify host</button>
           <button onclick="printBadge(${v.id})" class="px-3 py-2 bg-gray-200 text-gray-800 rounded-lg text-sm">Badge</button>
           ${(v.photo_path || v.id_path) ? `<button onclick="showMedia(${v.id})" class="px-3 py-2 bg-gray-200 text-gray-800 rounded-lg text-sm">Photo/ID</button>` : ''}
           <button onclick="checkOut(${v.id})" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Check Out</button>
-        </div>
+        </div>` : ''}
       </div>`).join('')}
       </div></div>`
 }
@@ -776,64 +794,56 @@ function blacklistView() {
     </div></div>`
 }
 
-function loginForm() {
+function loginForm(withOrg) {
   return `<div class="bg-white rounded-lg shadow-md p-6 space-y-3">
-    <h2 class="text-xl font-bold text-gray-900">Add a login</h2>
+    <h2 class="text-xl font-bold text-gray-900">Add a person</h2>
     <input id="l_email" type="email" placeholder="Email *" class="${inp}">
     <div class="flex gap-2">
       <input id="l_pass" type="text" autocomplete="off" placeholder="Password (min 8 characters) *" class="${inp}">
       <button onclick="genPass()" class="px-3 py-2 bg-gray-100 rounded-lg text-sm whitespace-nowrap">Generate</button>
     </div>
-    ${MULTI_CLIENT ? `<select id="l_org" class="${inp}">
+    ${withOrg ? `<select id="l_org" class="${inp}">
       ${S.orgs.map(o => `<option value="${o.id}" ${o.id === S.orgId ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
     </select>` : ''}
     <select id="l_role" class="${inp}">
-      <option value="staff">Staff</option><option value="admin">Admin</option></select>
+      ${assignable().map(r => `<option value="${r}" ${r === 'guard' ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}
+    </select>
     <button id="goBtn" onclick="withBusy(addLogin)" class="w-full ${btn}">Create login</button>
-    <p class="text-xs text-gray-500">The worker signs in with this email and password. Share the password privately.</p>
+    <p class="text-xs text-gray-500">They sign in with this email and password. Share the password privately.</p>
   </div>`
 }
 
-function workersView() {
+function teamView() {
   const me = S.session.user.id
   const list = S.members.filter(m => m.org_id === S.orgId)
-  const free = S.platform ? S.profiles.filter(p => !S.members.some(m => m.user_id === p.id)) : []
+  const canChange = S.platform || myRole() === 'admin'
+  const canRemove = (m) => m.user_id !== me &&
+    (S.platform || myRole() === 'admin' ||
+      (myRole() === 'supervisor' && ['guard', 'viewer'].includes(m.role)))
   return `<div class="space-y-6 max-w-2xl">
-    ${S.platform ? loginForm() : ''}
+    ${assignable().length ? loginForm(false) : ''}
     <div class="bg-white rounded-lg shadow-md p-6 space-y-1">
-      <h2 class="text-xl font-bold text-gray-900">Workers</h2>
-      ${S.platform ? '' : '<p class="text-sm text-gray-500 pb-3">To add or remove a login, contact your service provider.</p>'}
-      ${list.map(w => `<div class="flex justify-between items-center py-3 border-t gap-3">
-        <div><p class="font-medium break-all">${esc(emailOf(w.user_id))}</p>
-          <span class="text-xs px-2 py-0.5 rounded-full ${w.role === 'admin'
-            ? 'bg-indigo-100 text-indigo-700' : 'bg-gray-100 text-gray-700'}">${esc(w.role)}</span></div>
-        ${w.user_id === me ? '<span class="text-xs text-gray-400">You</span>'
-          : `<div class="flex flex-col items-end gap-1 text-sm">
-              <button onclick="setRole('${w.user_id}','${w.role === 'admin' ? 'staff' : 'admin'}')" class="text-indigo-600">
-                ${w.role === 'admin' ? 'Make staff' : 'Make admin'}</button>
-              ${S.platform ? `<button onclick="removeMember('${w.user_id}','${S.orgId}')" class="text-red-600">Remove access</button>` : ''}
-            </div>`}
+      <h2 class="text-xl font-bold text-gray-900">Team</h2>
+      ${list.map(m => `<div class="py-3 border-t flex justify-between items-center gap-3">
+        <div class="min-w-0">
+          <p class="font-medium break-all">${esc(emailOf(m.user_id))}</p>
+          ${canChange && m.user_id !== me
+            ? `<select onchange="setRole('${m.user_id}', this.value)" class="mt-1 px-2 py-1 border rounded-lg text-sm">
+                ${ROLES.map(r => `<option value="${r}" ${r === m.role ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}
+              </select>`
+            : `<span class="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">${esc(ROLE_LABEL[m.role] || m.role)}</span>`}
+        </div>
+        ${m.user_id === me ? '<span class="text-xs text-gray-400">You</span>'
+          : canRemove(m) ? `<button onclick="removeMember('${m.user_id}','${S.orgId}')" class="text-red-600 text-sm">Remove</button>` : ''}
       </div>`).join('')}
-    </div>
-    ${free.length ? `<div class="bg-white rounded-lg shadow-md p-6">
-      <h2 class="text-lg font-bold mb-1">Logins without access</h2>
-      <p class="text-sm text-gray-500 mb-3">These logins exist but can't see anything yet.</p>
-      ${free.map(p => `<div class="py-3 border-t space-y-2">
-        <p class="break-all">${esc(p.email)}</p>
-        <div class="flex gap-2">
-          <select id="as_role_${p.id}" class="px-3 py-2 border rounded-lg">
-            <option value="staff">Staff</option><option value="admin">Admin</option></select>
-          <button onclick="assignUser('${p.id}')" class="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm">Give access</button>
-        </div></div>`).join('')}
-    </div>` : ''}
-  </div>`
+    </div></div>`
 }
 
 function clientsView() {
   const assigned = new Set(S.members.map(m => m.user_id))
   const free = S.profiles.filter(p => !assigned.has(p.id))
   return `<div class="space-y-6 max-w-2xl">
-    ${loginForm()}
+    ${loginForm(true)}
     <div class="bg-white rounded-lg shadow-md p-6 space-y-3">
       <h2 class="text-xl font-bold text-gray-900">Add a client</h2>
       <input id="o_name" placeholder="Client name *" class="${inp}">
@@ -852,13 +862,13 @@ function clientsView() {
             <button onclick="editOrg('${o.id}')" class="text-indigo-600">Edit name / branding</button>
           </div>
           ${mem.map(m => `<div class="flex justify-between text-sm pl-3">
-            <span class="break-all">${esc(emailOf(m.user_id))} · ${esc(m.role)}</span>
+            <span class="break-all">${esc(emailOf(m.user_id))} · ${esc(ROLE_LABEL[m.role] || m.role)}</span>
             <button onclick="removeMember('${m.user_id}','${o.id}')" class="text-red-600">Remove</button></div>`).join('')}
         </div>`
       }).join('')}
     </div>
     <div class="bg-white rounded-lg shadow-md p-6">
-      <h2 class="text-lg font-bold mb-1">Logins not assigned to a client</h2>
+      <h2 class="text-lg font-bold mb-1">Logins without access</h2>
       ${free.length ? '' : '<p class="text-gray-500 text-sm">None.</p>'}
       ${free.map(p => `<div class="py-3 border-t space-y-2">
         <p class="break-all">${esc(p.email)}</p>
@@ -866,7 +876,7 @@ function clientsView() {
           <select id="as_org_${p.id}" class="px-3 py-2 border rounded-lg">
             ${S.orgs.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select>
           <select id="as_role_${p.id}" class="px-3 py-2 border rounded-lg">
-            <option value="staff">Staff</option><option value="admin">Admin</option></select>
+            ${ROLES.map(r => `<option value="${r}" ${r === 'guard' ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
           <button onclick="assignUser('${p.id}')" class="px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm">Assign</button>
         </div></div>`).join('')}
     </div></div>`
@@ -878,8 +888,12 @@ function render() {
   applyBrand()
   let tabs = []
   if (S.orgId) {
-    tabs = [['dashboard', 'Dashboard'], ['checkin', 'Check-In'], ['expected', 'Expected'], ['visitors', 'All Visitors']]
-    if (isAdmin()) tabs.push(['reports', 'Reports'], ['blacklist', 'Blacklist'], ['workers', 'Workers'])
+    tabs.push(['dashboard', 'Dashboard'])
+    if (can('operate')) tabs.push(['checkin', 'Check-In'], ['expected', 'Expected'])
+    tabs.push(['visitors', 'All Visitors'])
+    if (can('reports')) tabs.push(['reports', 'Reports'])
+    if (can('blacklist')) tabs.push(['blacklist', 'Blacklist'])
+    if (can('team')) tabs.push(['team', 'Team'])
   }
   if (S.platform && (MULTI_CLIENT || !S.orgId)) tabs.push(['clients', 'Clients'])
   if (!tabs.length) {
@@ -890,7 +904,8 @@ function render() {
         <button onclick="db.auth.signOut()" class="w-full ${btn}">Sign out</button></div></div>`
     return
   }
-  if (!tabs.some(t => t[0] === S.tab) && !(S.orgId && ['done', 'confirm'].includes(S.tab))) S.tab = tabs[0][0]
+  if (!tabs.some(t => t[0] === S.tab) &&
+      !(S.orgId && can('operate') && ['done', 'confirm'].includes(S.tab))) S.tab = tabs[0][0]
   if (S.tab === 'confirm' && !S.pending) S.tab = 'expected'
   const tabBtn = ([id, label]) => {
     const active = S.tab === id || (id === 'checkin' && S.tab === 'done') || (id === 'expected' && S.tab === 'confirm')
@@ -901,10 +916,10 @@ function render() {
   }
   const views = { dashboard: dashboardView, checkin: checkinView, done: doneView, expected: expectedView,
     confirm: confirmView, visitors: visitorsView, reports: reportsView, blacklist: blacklistView,
-    workers: workersView, clients: clientsView }
+    team: teamView, clients: clientsView }
   const o = org()
   const title = MULTI_CLIENT ? (o.name || APP_NAME) : APP_NAME
-  const roleLabel = S.platform ? 'Owner' : (isAdmin() ? 'Admin' : 'Staff')
+  const roleLabel = S.platform ? 'Owner' : (ROLE_LABEL[myRole()] || myRole())
   $('app').innerHTML = `
     <header class="bg-white shadow-md">
       <div class="max-w-7xl mx-auto px-4 py-4 flex justify-between items-center">
@@ -918,14 +933,14 @@ function render() {
           <button onclick="load()" class="text-gray-600" title="Refresh">${icon('refresh', 'w-5 h-5')}</button>
           <div class="text-sm text-gray-600 text-right">
             <div class="font-semibold max-w-[8rem] truncate">${esc(S.session.user.email)}</div>
-            <div class="text-xs"><span class="text-gray-500">${roleLabel}</span> ·
+            <div class="text-xs"><span class="text-gray-500">${esc(roleLabel)}</span> ·
               <button onclick="changePassword()" class="text-indigo-600">Password</button> ·
               <button onclick="db.auth.signOut()" class="text-indigo-600">Sign out</button></div>
           </div>
         </div>
       </div>
     </header>
-    ${MULTI_CLIENT && S.orgs.length > 1 ? `<div class="bg-white border-b px-4 py-2 text-sm flex items-center gap-2">
+    ${MULTI_CLIENT && S.platform && S.orgs.length > 1 ? `<div class="bg-white border-b px-4 py-2 text-sm flex items-center gap-2">
       <span class="text-gray-500">Client:</span>
       <select onchange="switchOrg(this.value)" class="px-2 py-1 border rounded-lg">
         ${S.orgs.map(x => `<option value="${x.id}" ${x.id === S.orgId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
